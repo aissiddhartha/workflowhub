@@ -3,9 +3,20 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-# Local development fallback only. Set DJANGO_SECRET_KEY in real deployments.
-SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY") or "dev-only-insecure-key"
-DEBUG = os.environ.get("DJANGO_DEBUG", "False") == "True"
+IS_PRODUCTION = os.environ.get("DJANGO_ENV", "development") == "production"
+
+DEBUG = os.environ.get("DJANGO_DEBUG", "False").lower() == "true"
+
+SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY")
+
+if IS_PRODUCTION and not SECRET_KEY:
+    raise RuntimeError("DJANGO_SECRET_KEY is required in production.")
+
+if IS_PRODUCTION and DEBUG:
+    raise RuntimeError("DJANGO_DEBUG must be False in production.")
+
+if not SECRET_KEY:
+    SECRET_KEY = "dev-only-insecure-key"
 ALLOWED_HOSTS = [
     host.strip()
     for host in os.environ.get("DJANGO_ALLOWED_HOSTS", "").split(",")
@@ -65,6 +76,13 @@ DATABASES = {
     }
 }
 
+postgres_sslmode = os.environ.get("POSTGRES_SSLMODE", "").strip()
+
+if postgres_sslmode:
+    DATABASES["default"]["OPTIONS"] = {
+        "sslmode": postgres_sslmode
+    }
+
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
     {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator"},
@@ -94,3 +112,9 @@ REST_FRAMEWORK = {
         "rest_framework.permissions.IsAuthenticated",
     ],
 }
+# Production security settings
+if IS_PRODUCTION:
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_SSL_REDIRECT = True

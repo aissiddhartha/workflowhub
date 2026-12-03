@@ -1,3 +1,4 @@
+
 # Python virtual environments
 venv/
 .venv/
@@ -23,6 +24,10 @@ node_modules/
 # Frontend build files
 frontend/dist/
 .vite/
+
+# Playwright generated test output
+test-results/
+playwright-report/
 
 # Logs
 *.log
