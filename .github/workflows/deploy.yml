@@ -1,0 +1,171 @@
+
+name: Production Deployment
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types:
+      - completed
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: workflowhub-production-deployment
+  cancel-in-progress: false
+
+jobs:
+  deploy-production:
+    name: Deploy Backend and Frontend
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main'
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    env:
+      RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+      RENDER_SERVICE_ID: ${{ vars.RENDER_SERVICE_ID }}
+      COMMIT_ID: ${{ github.event.workflow_run.head_sha }}
+      PRODUCTION_BACKEND_URL: ${{ vars.PRODUCTION_BACKEND_URL }}
+      PRODUCTION_FRONTEND_URL: ${{ vars.PRODUCTION_FRONTEND_URL }}
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+      VERCEL_CLI_VERSION: ${{ vars.VERCEL_CLI_VERSION }}
+
+    steps:
+      - name: Checkout exact commit tested by CI
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - name: Deploy backend to Render
+        run: bash scripts/deploy-render.sh
+
+      - name: Verify backend health
+        run: |
+          echo "Checking backend health..."
+
+          for attempt in {1..30}; do
+            if curl --fail --silent --show-error \
+              "${PRODUCTION_BACKEND_URL}/health/"; then
+              echo "Backend health check passed."
+              exit 0
+            fi
+
+            echo "Attempt ${attempt}/30 failed. Retrying in 10 seconds..."
+            sleep 10
+          done
+
+          echo "ERROR: Backend health check failed."
+          exit 1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Vercel CLI
+        run: npm install --global "vercel@${VERCEL_CLI_VERSION}"
+
+      - name: Link Vercel project
+        working-directory: frontend
+        run: |
+          test -n "$VERCEL_ORG_ID"
+          test -n "$VERCEL_PROJECT_ID"
+
+          mkdir -p .vercel
+
+          printf '{"projectId":"%s","orgId":"%s"}\n' \
+            "$VERCEL_PROJECT_ID" \
+            "$VERCEL_ORG_ID" \
+            > .vercel/project.json
+
+          echo "Vercel project linked successfully."
+
+      - name: Pull Vercel production configuration
+        working-directory: frontend
+        run: vercel pull --yes --environment=production --token="$VERCEL_TOKEN"
+
+      - name: Build frontend for production
+        working-directory: frontend
+        env:
+          VITE_API_URL: ${{ vars.PRODUCTION_BACKEND_URL }}
+        run: vercel build --prod --token="$VERCEL_TOKEN"
+
+      - name: Deploy frontend to Vercel
+        working-directory: frontend
+        run: vercel deploy --prebuilt --prod --token="$VERCEL_TOKEN"
+
+      - name: Verify frontend deployment
+        run: |
+          echo "Checking frontend availability..."
+
+          for attempt in {1..15}; do
+            if curl --fail --silent \
+              --output /dev/null \
+              "$PRODUCTION_FRONTEND_URL"; then
+              echo "Frontend deployment is responding."
+              exit 0
+            fi
+
+            echo "Attempt ${attempt}/15 failed. Retrying in 10 seconds..."
+            sleep 10
+          done
+
+          echo "ERROR: Frontend health check failed."
+          exit 1
+
+  production-e2e-tests:
+    name: Production Playwright Tests
+    needs: deploy-production
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.1-noble
+
+    env:
+      CI: "true"
+      BASE_URL: ${{ vars.PRODUCTION_FRONTEND_URL }}
+
+    steps:
+      - name: Checkout deployed commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - name: Install E2E dependencies
+        working-directory: e2e
+        run: npm ci
+
+      - name: Run TypeScript checks
+        working-directory: e2e
+        run: npm run typecheck
+
+      - name: Run production Playwright tests
+        working-directory: e2e
+        run: npm test -- --workers=1
+
+      - name: Upload Playwright HTML report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: production-playwright-report
+          path: e2e/playwright-report/
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Upload Playwright test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: production-playwright-results
+          path: e2e/test-results/
+          retention-days: 30
+          if-no-files-found: warn
